@@ -5,22 +5,20 @@ from typing import Any, override
 from aioamazondevices.structures import AmazonDeviceSensor
 
 from homeassistant.components.climate import (
-    ATTR_HVAC_MODE,
-    ATTR_TARGET_TEMP_HIGH,
-    ATTR_TARGET_TEMP_LOW,
     ClimateEntity,
     ClimateEntityDescription,
     ClimateEntityFeature,
+    ClimateServiceArgument,
+    HVACAction,
     HVACMode,
 )
-from homeassistant.const import ATTR_TEMPERATURE, UnitOfTemperature
+from homeassistant.const import UnitOfTemperature
 from homeassistant.core import HomeAssistant
-from homeassistant.exceptions import ServiceValidationError
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 from homeassistant.util import slugify
 from homeassistant.util.unit_conversion import TemperatureConverter
 
-from .const import DOMAIN
+from .const import AMAZON_TO_UNIT
 from .coordinator import AmazonConfigEntry, AmazonDevicesCoordinator, alexa_api_call
 from .entity import AmazonEntity
 
@@ -47,11 +45,13 @@ HVAC_MODE_TO_AMAZON = {
     HVACMode.OFF: "OFF",
 }
 
-AMAZON_TO_UNIT = {
-    "CELSIUS": UnitOfTemperature.CELSIUS,
-    "FAHRENHEIT": UnitOfTemperature.FAHRENHEIT,
-}
 UNIT_TO_AMAZON: dict[str, str] = {value: key for key, value in AMAZON_TO_UNIT.items()}
+
+# the thermostat reports half degrees in Celsius
+TARGET_TEMP_STEP: dict[str, float] = {
+    UnitOfTemperature.CELSIUS: 0.5,
+    UnitOfTemperature.FAHRENHEIT: 1.0,
+}
 
 
 async def async_setup_entry(
@@ -74,18 +74,11 @@ async def async_setup_entry(
             async_add_entities(
                 AmazonClimateEntity(coordinator, serial_num, THERMOSTAT_DESCRIPTION)
                 for serial_num in new_devices
-                if "thermostat" in coordinator.data[serial_num].features
+                if "thermostatMode" in coordinator.supported_sensor_keys(serial_num)
             )
 
     _check_device()
     entry.async_on_unload(coordinator.async_add_listener(_check_device))
-
-
-def _format_temperature(value: float) -> str:
-    """Format a temperature the way Amazon expects it."""
-    if float(value).is_integer():
-        return str(int(value))
-    return str(value)
 
 
 class AmazonClimateEntity(AmazonEntity, ClimateEntity):
@@ -99,10 +92,12 @@ class AmazonClimateEntity(AmazonEntity, ClimateEntity):
     ) -> None:
         """Initialize the thermostat."""
         super().__init__(coordinator, serial_num, description)
+        thermostat = self.device.features.get("thermostat", {}).get("")
+        supported_modes = thermostat.supported_modes if thermostat else {}
         self._attr_hvac_modes = list(
             dict.fromkeys(
                 AMAZON_TO_HVAC_MODE[mode]
-                for mode in self.device.features["thermostat"][""].supported_modes
+                for mode in supported_modes
                 if mode in AMAZON_TO_HVAC_MODE
             )
         )
@@ -112,17 +107,16 @@ class AmazonClimateEntity(AmazonEntity, ClimateEntity):
                 ClimateEntityFeature.TURN_OFF | ClimateEntityFeature.TURN_ON
             )
 
-        # the fan mode is a generic mode feature, keyed as fan_mode by the library
+        # the fan mode is a generic mode feature, keyed as thermostat_fan_mode
+        # by the library
         self._fan_instance: str | None = None
         self._fan_modes: dict[str, str] = {}
         for instance, feature in self.device.features.get("mode", {}).items():
-            if feature.sensor_keys.get("mode") == "fan_mode":
+            if feature.sensor_keys.get("mode") == "thermostat_fan_mode":
                 self._fan_instance = instance
                 self._fan_modes = {
-                    slugify(option["modeResources"]["friendlyName"]["value"]["text"]): (
-                        option["value"]
-                    )
-                    for option in feature.raw_configuration.get("modeOptions") or []
+                    slugify(name): value
+                    for value, name in feature.supported_modes.items()
                 }
         if self._fan_modes:
             self._base_features |= ClimateEntityFeature.FAN_MODE
@@ -212,10 +206,13 @@ class AmazonClimateEntity(AmazonEntity, ClimateEntity):
     @override
     def target_temperature_step(self) -> float:
         """Return the supported step of target temperature."""
-        # the thermostat reports half degrees in Celsius
-        if self.native_temperature_unit == UnitOfTemperature.CELSIUS:
-            return 0.5
-        return 1
+        # climate publishes the step as is, in the unit shown to the user
+        return TARGET_TEMP_STEP[self.hass.config.units.temperature_unit]
+
+    def _round_to_step(self, temperature: float) -> float:
+        """Round a temperature to a setpoint the thermostat accepts."""
+        step = TARGET_TEMP_STEP[self.native_temperature_unit]
+        return round(temperature / step) * step
 
     @property
     @override
@@ -224,6 +221,27 @@ class AmazonClimateEntity(AmazonEntity, ClimateEntity):
         if (mode := self._sensor_value("thermostat", "thermostatMode")) is None:
             return None
         return AMAZON_TO_HVAC_MODE.get(mode)
+
+    @property
+    @override
+    def hvac_action(self) -> HVACAction | None:
+        """Return the current running HVAC action."""
+        cooler = self._sensor_value("hvac", "coolerStage")
+        heater = self._sensor_value("hvac", "primaryHeaterStage")
+        fan = self._sensor_value("hvac", "fanStage")
+        if cooler is None and heater is None and fan is None:
+            return None
+        fan_running = fan not in (None, "OFF")
+        # the fan can run on its own while the thermostat is off
+        if self.hvac_mode == HVACMode.OFF:
+            return HVACAction.FAN if fan_running else HVACAction.OFF
+        if cooler not in (None, "OFF"):
+            return HVACAction.COOLING
+        if heater not in (None, "OFF"):
+            return HVACAction.HEATING
+        if fan_running:
+            return HVACAction.FAN
+        return HVACAction.IDLE
 
     @property
     @override
@@ -271,13 +289,14 @@ class AmazonClimateEntity(AmazonEntity, ClimateEntity):
             return super().max_temp
         return allowed_range[1]
 
-    async def _call(
+    async def _async_call_feature_operation(
         self,
         operation_name: str,
         command_payload: dict[str, Any],
         new_values: dict[str, Any],
         feature_name: str = "thermostat",
         instance: str | None = None,
+        scale: str | None = None,
     ) -> None:
         """Invoke a feature operation and store the new values."""
         async with alexa_api_call(self.coordinator):
@@ -297,23 +316,19 @@ class AmazonClimateEntity(AmazonEntity, ClimateEntity):
                 )
             ) is not None:
                 sensor.value = value
+                # an errored setpoint has no scale, which would change the unit
+                if scale is not None:
+                    sensor.scale = scale
                 sensor.error = False
                 sensor.error_type = None
                 sensor.error_msg = None
         self.async_write_ha_state()
 
-    def _temperature_payload(self, value: float) -> dict[str, str]:
-        """Return a setpoint payload in the thermostat scale."""
-        return {
-            "value": _format_temperature(value),
-            "scale": UNIT_TO_AMAZON[self.native_temperature_unit],
-        }
-
     @override
     async def async_set_hvac_mode(self, hvac_mode: HVACMode) -> None:
         """Set the HVAC mode."""
         mode = HVAC_MODE_TO_AMAZON[hvac_mode]
-        await self._call(
+        await self._async_call_feature_operation(
             "setThermostatMode", {"thermostatMode": mode}, {"thermostatMode": mode}
         )
 
@@ -335,7 +350,7 @@ class AmazonClimateEntity(AmazonEntity, ClimateEntity):
     async def async_set_fan_mode(self, fan_mode: str) -> None:
         """Set the fan mode."""
         value = self._fan_modes[fan_mode]
-        await self._call(
+        await self._async_call_feature_operation(
             "setMode",
             {"mode": value},
             {"mode": value},
@@ -346,27 +361,32 @@ class AmazonClimateEntity(AmazonEntity, ClimateEntity):
     @override
     async def async_set_temperature(self, **kwargs: Any) -> None:
         """Set the target temperature or temperature range."""
-        # the available setpoints depend on the mode, so both cannot change at once
-        if ATTR_HVAC_MODE in kwargs:
-            raise ServiceValidationError(
-                translation_domain=DOMAIN,
-                translation_key="hvac_mode_with_temperature",
-            )
-        if ATTR_TEMPERATURE in kwargs:
-            target = kwargs[ATTR_TEMPERATURE]
-            await self._call(
+        # the available setpoints depend on the mode, so it is applied first
+        if (
+            hvac_mode := kwargs.get(ClimateServiceArgument.HVAC_MODE)
+        ) is not None and hvac_mode != self.hvac_mode:
+            await self.async_set_hvac_mode(hvac_mode)
+        scale = UNIT_TO_AMAZON[self.native_temperature_unit]
+        if ClimateServiceArgument.TEMPERATURE in kwargs:
+            target = self._round_to_step(kwargs[ClimateServiceArgument.TEMPERATURE])
+            await self._async_call_feature_operation(
                 "setTargetSetpoint",
-                {"targetSetpoint": self._temperature_payload(target)},
+                {"targetSetpoint": {"value": target, "scale": scale}},
                 {"targetSetpoint": target},
+                scale=scale,
             )
-        if ATTR_TARGET_TEMP_LOW in kwargs and ATTR_TARGET_TEMP_HIGH in kwargs:
-            low = kwargs[ATTR_TARGET_TEMP_LOW]
-            high = kwargs[ATTR_TARGET_TEMP_HIGH]
-            await self._call(
+        if (
+            ClimateServiceArgument.TARGET_TEMP_LOW in kwargs
+            and ClimateServiceArgument.TARGET_TEMP_HIGH in kwargs
+        ):
+            low = self._round_to_step(kwargs[ClimateServiceArgument.TARGET_TEMP_LOW])
+            high = self._round_to_step(kwargs[ClimateServiceArgument.TARGET_TEMP_HIGH])
+            await self._async_call_feature_operation(
                 "setTargetSetpoint",
                 {
-                    "lowerSetpoint": self._temperature_payload(low),
-                    "upperSetpoint": self._temperature_payload(high),
+                    "lowerSetpoint": {"value": low, "scale": scale},
+                    "upperSetpoint": {"value": high, "scale": scale},
                 },
                 {"lowerSetpoint": low, "upperSetpoint": high},
+                scale=scale,
             )

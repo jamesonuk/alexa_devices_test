@@ -59,11 +59,6 @@
     }
   },
   "entity": {
-    "binary_sensor": {
-      "motion_sensor_enabled": {
-        "name": "Motion sensor enabled"
-      }
-    },
     "climate": {
       "thermostat": {
         "state_attributes": {
@@ -97,25 +92,17 @@
         "name": "Speak"
       }
     },
+    "number": {
+      "active_brightness": {
+        "name": "Active brightness"
+      },
+      "inactive_brightness": {
+        "name": "Inactive brightness"
+      }
+    },
     "select": {
       "default_device": {
         "name": "Default device"
-      },
-      "detection_range": {
-        "name": "Detection range",
-        "state": {
-          "high": "High",
-          "low": "Low",
-          "medium": "Medium"
-        }
-      },
-      "detection_sensitivity": {
-        "name": "Detection sensitivity",
-        "state": {
-          "high": "High",
-          "low": "Low",
-          "medium": "Medium"
-        }
       },
       "dropin": {
         "name": "Drop In",
@@ -129,9 +116,6 @@
     "sensor": {
       "alarm": {
         "name": "Next alarm"
-      },
-      "detection_technology": {
-        "name": "Detection technology"
       },
       "reminder": {
         "name": "Next reminder"
@@ -179,17 +163,20 @@
     "device_serial_number_missing": {
       "message": "Device serial number missing: {device_id}"
     },
-    "hvac_mode_with_temperature": {
-      "message": "Set the HVAC mode and the target temperature in separate actions"
-    },
     "invalid_auth": {
       "message": "Invalid authentication credentials: {error}"
     },
     "invalid_info_skill_value": {
       "message": "Invalid info skill {info_skill} specified"
     },
+    "invalid_music_provider": {
+      "message": "Music provider {provider} is not available"
+    },
     "invalid_sound_value": {
       "message": "Invalid sound {sound} specified"
+    },
+    "invalid_user_input": {
+      "message": "Alexa rejected the action because its input is invalid"
     },
     "select_option_not_found": {
       "message": "Selected option not found: {option}"

@@ -57,23 +57,6 @@ BINARY_SENSORS: Final = (
             and sensor.error is False
         ),
     ),
-    AmazonBinarySensorEntityDescription(
-        key="motionSensor-enabled",
-        translation_key="motion_sensor_enabled",
-        entity_category=EntityCategory.DIAGNOSTIC,
-        is_on_fn=lambda device, key, coordinator: (
-            coordinator.sensors[device.serial_number][key].value == "ENABLED"
-        ),
-        is_supported_fn=lambda device, key, coordinator: (
-            key in coordinator.supported_sensor_keys(device.serial_number)
-        ),
-        is_available_fn=lambda device, key, coordinator: (
-            device.online
-            and (sensor := coordinator.device_sensor(device.serial_number, key))
-            is not None
-            and sensor.error is False
-        ),
-    ),
 )
 
 DEPRECATED_BINARY_SENSORS: Final = (

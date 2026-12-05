@@ -1,25 +1,19 @@
 {
   "entity": {
-    "binary_sensor": {
-      "motion_sensor_enabled": {
-        "default": "mdi:motion-sensor",
-        "state": {
-          "off": "mdi:motion-sensor-off"
-        }
-      }
-    },
     "event": {
       "voice_event": {
         "default": "mdi:chat-processing"
       }
     },
+    "number": {
+      "active_brightness": {
+        "default": "mdi:brightness-7"
+      },
+      "inactive_brightness": {
+        "default": "mdi:brightness-5"
+      }
+    },
     "select": {
-      "detection_range": {
-        "default": "mdi:motion-sensor"
-      },
-      "detection_sensitivity": {
-        "default": "mdi:motion-sensor"
-      },
       "dropin": {
         "default": "mdi:account-multiple-plus",
         "state": {
