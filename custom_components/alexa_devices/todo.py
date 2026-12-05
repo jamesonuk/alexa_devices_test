@@ -63,6 +63,7 @@ class AlexaToDoList(AmazonServiceEntity, TodoListEntity):
         TodoListEntityFeature.CREATE_TODO_ITEM
         | TodoListEntityFeature.UPDATE_TODO_ITEM
         | TodoListEntityFeature.DELETE_TODO_ITEM
+        | TodoListEntityFeature.SET_DESCRIPTION_ON_ITEM
     )
 
     def __init__(
@@ -102,6 +103,7 @@ class AlexaToDoList(AmazonServiceEntity, TodoListEntity):
                 status=TodoItemStatus.COMPLETED
                 if item.status == AmazonListItemStatus.COMPLETE
                 else TodoItemStatus.NEEDS_ACTION,
+                description=item.note,
             )
             for item in todo_items
         ]
@@ -119,7 +121,9 @@ class AlexaToDoList(AmazonServiceEntity, TodoListEntity):
             assert item.summary is not None
 
         async with alexa_api_call(self.coordinator):
-            await self.coordinator.api.add_todo_list_item(self._list.id, item.summary)
+            await self.coordinator.api.add_todo_list_item(
+                self._list.id, item.summary, item.description or None
+            )
 
         LOGGER.debug(
             "Successfully created todo item: %s for list: %s",
@@ -177,8 +181,11 @@ class AlexaToDoList(AmazonServiceEntity, TodoListEntity):
             existing_item.status == AmazonListItemStatus.COMPLETE
         ) != (item.status == TodoItemStatus.COMPLETED)
         has_renamed = existing_item.name != item.summary
+        # Amazon stores an empty note as None, so normalize before comparing
+        new_note = item.description or None
+        has_note_changed = existing_item.note != new_note
 
-        if not has_completed_changed and not has_renamed:
+        if not has_completed_changed and not has_renamed and not has_note_changed:
             return
 
         try:
@@ -220,6 +227,23 @@ class AlexaToDoList(AmazonServiceEntity, TodoListEntity):
                     item.uid,
                     item.summary,
                 )
+
+            if has_note_changed:
+                # Note has changed, update it (None or "" removes it)
+                LOGGER.debug("Updating item %s note", item.uid)
+
+                # Each prior successful change bumped the version by 1
+                version = (
+                    existing_item.version
+                    + int(has_completed_changed)
+                    + int(has_renamed)
+                )
+
+                async with alexa_api_call(self.coordinator):
+                    await self.coordinator.api.set_todo_list_item_note(
+                        self._list.id, item.uid, new_note, version
+                    )
+                LOGGER.debug("Successfully updated item %s note", item.uid)
         finally:
             # A rename can fail after the status change went through
             await self.coordinator.refresh_todo_list_items(self._list.id)
