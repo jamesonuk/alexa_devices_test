@@ -323,7 +323,6 @@ class AmazonDevicesCoordinator(DataUpdateCoordinator[dict[str, AmazonDevice]]):
             self.sync_dnd_state,
             self.sync_media_state,
             self.sync_notifications,
-            self.sync_timers,
         ):
             try:
                 await sync_call()
@@ -477,7 +476,7 @@ class AmazonDevicesCoordinator(DataUpdateCoordinator[dict[str, AmazonDevice]]):
         return self._vocal_records
 
     async def sync_notifications(self) -> None:
-        """Sync notifications."""
+        """Sync notifications and timers (one fetch feeds both events)."""
         async with alexa_config_entry_errors():
             await self.api.sync_notifications()
 
@@ -536,11 +535,6 @@ class AmazonDevicesCoordinator(DataUpdateCoordinator[dict[str, AmazonDevice]]):
     def notifications(self) -> dict[str, dict[str, AmazonSchedule]]:
         """Notifications of devices."""
         return self._notifications
-
-    async def sync_timers(self) -> None:
-        """Sync running and paused timers."""
-        async with alexa_config_entry_errors():
-            await self.api.sync_timers()
 
     async def timers_event_handler(self, timers: dict[str, list[AmazonTimer]]) -> None:
         """Handle pushed timer events."""
