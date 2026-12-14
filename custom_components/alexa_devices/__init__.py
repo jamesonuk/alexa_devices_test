@@ -36,6 +36,7 @@ PLATFORMS = [
     Platform.SELECT,
     Platform.SENSOR,
     Platform.SWITCH,
+    Platform.TIMER_LIST,
     Platform.TODO,
 ]
 
